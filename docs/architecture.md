@@ -37,7 +37,6 @@ Pixoo Worker is a FastAPI service that multiplexes multiple "apps" onto a single
 ```
 
 ## Data Flow
-
 1. Client sends `POST /api/v1/request` with a `PixooRequest` JSON body
 2. `ChannelManager.enqueue_request()` adds the request to the app's queue
 3. `worker_loop()` picks the next app from the carousel and dequeues a request
