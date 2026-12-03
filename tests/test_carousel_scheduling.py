@@ -184,3 +184,33 @@ async def test_default_fifo_keeps_all_frames_when_replace_false():
 		await manager.enqueue_request(req)
 
 	assert manager.app_queues["fifo_app"].qsize() == 3
+
+
+@pytest.mark.anyio
+async def test_urgent_preemption_resumes_at_next_carousel_app():
+	manager = ChannelManager("127.0.0.1", simulated=True)
+	rendered: list[str] = []
+
+	async def fake_send(request):
+		rendered.append(request.app_id)
+
+	manager.send_to_pixoo = fake_send
+
+	for _ in range(2):
+		await manager.enqueue_request(PixooRequest(app_id="app_a", functions=[Function(name="clear")], duration=2))
+		await manager.enqueue_request(PixooRequest(app_id="app_b", functions=[Function(name="clear")], duration=1))
+
+	task = asyncio.create_task(manager.worker_loop())
+	await asyncio.sleep(0.2)
+	await manager.enqueue_urgent_request(
+		PixooRequest(app_id="doorbell", functions=[Function(name="clear")], duration=0, urgent=True, is_admin=True)
+	)
+	await asyncio.sleep(0.3)
+
+	task.cancel()
+	try:
+		await task
+	except asyncio.CancelledError:
+		pass
+
+	assert rendered[:3] == ["app_a", "doorbell", "app_b"], f"Expected app_b after urgent preemption, got {rendered}"

@@ -96,8 +96,6 @@ class ChannelManager:
 					self.interrupt_event.clear()
 				await self.send_to_pixoo(request)
 				await self.sleep_interruptible(request.duration, interruptable=False)
-				if self.carousel_apps:
-					carousel_index = (carousel_index + 1) % len(self.carousel_apps)
 				continue
 
 			# 2. Manual mode: only process the selected app
