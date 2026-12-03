@@ -27,6 +27,13 @@ class PixooRequest(BaseModel):
 	"""
 	app_id: str
 	functions: list[Function] = Field(min_length=1)
-	duration: int = 5
+	duration: int = Field(default=5, ge=0, le=3600)
 	is_admin: bool = False
 	urgent: bool = False
+	replace: bool = False
+
+
+class DeviceControlRequest(BaseModel):
+	"""Immediate hardware control commands (gated behind X-API-Key)."""
+	app_id: str = "admin"
+	functions: list[Function] = Field(min_length=1)

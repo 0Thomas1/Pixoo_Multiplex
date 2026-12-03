@@ -14,13 +14,14 @@ def test_client_buffers_drawing_commands_until_push():
 		# No network calls yet
 		mock_send.assert_not_called()
 
-		# Now push
-		client.push(duration=3, urgent=False)
+		# Now push with replace=True
+		client.push(duration=3, urgent=False, replace=True)
 		assert mock_send.call_count == 1
 		req = mock_send.call_args[0][0]
 		assert req.app_id == "test_app"
 		assert req.duration == 3
 		assert req.urgent is False
+		assert req.replace is True
 		assert len(req.functions) == 4
 		assert req.functions[0].name == "clear"
 		assert req.functions[1].name == "fill_rgb"

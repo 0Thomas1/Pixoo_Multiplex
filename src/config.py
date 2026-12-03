@@ -1,5 +1,5 @@
 from pydantic import Field, AliasChoices
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
@@ -10,6 +10,8 @@ class Settings(BaseSettings):
 		cors_origins: Allowed origins for CORS middleware.
 		log_level: Logging level for the application.
 	"""
+	model_config = SettingsConfigDict(env_file=".env")
+
 	pixoo_ip: str | None = None
 	pixoo_simulated: bool = Field(
 		default=False,
@@ -25,9 +27,8 @@ class Settings(BaseSettings):
 	api_key: str | None = None
 	manual_mode_timeout: int = 30
 	app_inactivity_timeout: int = 30
-
-	class Config:
-		env_file = ".env"
+	device_connect_timeout: float = 3.0
+	device_auto_discover_fallback: bool = True
 
 
 settings = Settings()

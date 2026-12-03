@@ -1,3 +1,4 @@
+import hmac
 from fastapi import Header, HTTPException, Request
 
 from .config import settings
@@ -16,6 +17,12 @@ def get_manager(request: Request) -> ChannelManager:
 	return request.app.state.manager
 
 
+def _keys_match(provided: str | None, expected: str | None) -> bool:
+	if not provided or not expected:
+		return False
+	return hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8"))
+
+
 def verify_api_key(x_api_key: str | None = Header(None)) -> str:
 	"""Verify the X-API-Key header against the configured API key.
 
@@ -30,7 +37,7 @@ def verify_api_key(x_api_key: str | None = Header(None)) -> str:
 	"""
 	if not settings.api_key:
 		raise HTTPException(status_code=403, detail="Admin features disabled: server API_KEY not configured")
-	if not x_api_key or x_api_key != settings.api_key:
+	if not _keys_match(x_api_key, settings.api_key):
 		raise HTTPException(status_code=401, detail="Unauthorized: invalid or missing API key")
 	return x_api_key
 
@@ -44,6 +51,6 @@ def get_optional_api_key(x_api_key: str | None = Header(None)) -> str | None:
 	Returns:
 		The verified API key if valid, else None.
 	"""
-	if settings.api_key and x_api_key == settings.api_key:
+	if _keys_match(x_api_key, settings.api_key):
 		return x_api_key
 	return None

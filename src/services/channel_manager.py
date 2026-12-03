@@ -5,44 +5,43 @@ from fastapi import HTTPException
 
 from pixoo import Pixoo
 
-from ..commands import DRAWING_COMMANDS, DEVICE_CONTROL_COMMANDS
+from ..commands import DEVICE_CONTROL_COMMANDS
 from ..models import PixooRequest
+from .device import HeadlessSimulator, PixooDevice
 
 logger = logging.getLogger(__name__)
 
 MAX_QUEUE_SIZE = 100
 
 
-class HeadlessSimulator:
-	"""Headless replacement for Pixoo's GUI Simulator to avoid Tkinter blocking in server/CI."""
-
-	def __init__(self, pixoo=None, config=None):
-		pass
-
-	def display(self, buffer, counter):
-		pass
-
-
 class ChannelManager:
-	"""Owns all display state and dispatches PixooCommands to the device.
+	"""Owns all scheduling state and delegates hardware execution to PixooDevice.
 
 	Args:
 		pixoo_ip: IP address of the Pixoo64 device. If None, auto-discovers.
 		simulated: Whether to run in simulated mode without hardware.
 	"""
 
-	def __init__(self, pixoo_ip: str | None = None, simulated: bool = False, manual_mode_timeout: int = 30, app_inactivity_timeout: int = 30):
+	def __init__(
+		self,
+		pixoo_ip: str | None = None,
+		simulated: bool = False,
+		manual_mode_timeout: int = 30,
+		app_inactivity_timeout: int = 30,
+		device_connect_timeout: float = 3.0,
+		device_auto_discover_fallback: bool = True,
+		device: PixooDevice | None = None,
+	):
 		self.simulated = simulated
 		self.manual_mode_timeout = manual_mode_timeout
 		self.app_inactivity_timeout = app_inactivity_timeout
-		target_ip = pixoo_ip if pixoo_ip else None
-		if self.simulated:
-			import pixoo.objects.pixoo
-			pixoo.objects.pixoo.Simulator = HeadlessSimulator
-			target_ip = "127.0.0.1"  # Simulation strictly overrides any physical IP
-		self.pixoo = Pixoo(target_ip, simulated=simulated)
-		all_commands = DRAWING_COMMANDS + DEVICE_CONTROL_COMMANDS
-		self.commands = {name: getattr(self.pixoo, name) for name in all_commands}
+		self.device = device or PixooDevice(
+			pixoo_ip=pixoo_ip,
+			simulated=simulated,
+			connect_timeout=device_connect_timeout,
+			auto_discover_fallback=device_auto_discover_fallback,
+			pixoo_cls=Pixoo,
+		)
 		self.admin_commands = set(DEVICE_CONTROL_COMMANDS)
 		self.app_queues = {}     # app_id -> asyncio.Queue[PixooRequest]
 		self.carousel_apps = []  # Ordered list of app_ids in carousel rotation
@@ -52,6 +51,14 @@ class ChannelManager:
 		self.manual_app = None   # selected app in manual mode
 		self.last_manual_active_time = time.time()
 		self.last_app_activity = {}  # app_id -> timestamp
+
+	@property
+	def pixoo(self):
+		return self.device.pixoo
+
+	@property
+	def commands(self):
+		return self.device.commands
 
 	# Backward-compatibility property aliases
 	@property
@@ -85,6 +92,8 @@ class ChannelManager:
 			if not self.urgent_queue.empty():
 				request = await self.urgent_queue.get()
 				self.urgent_queue.task_done()
+				if self.urgent_queue.empty():
+					self.interrupt_event.clear()
 				await self.send_to_pixoo(request)
 				await self.sleep_interruptible(request.duration, interruptable=False)
 				if self.carousel_apps:
@@ -115,6 +124,9 @@ class ChannelManager:
 			if self.carousel_apps:
 				found = False
 				for _ in range(len(self.carousel_apps)):
+					if not self.carousel_apps:
+						break
+					carousel_index %= len(self.carousel_apps)
 					current_app = self.carousel_apps[carousel_index]
 					carousel_index = (carousel_index + 1) % len(self.carousel_apps)
 					queue = self.app_queues.get(current_app)
@@ -128,6 +140,7 @@ class ChannelManager:
 				if not found:
 					await asyncio.sleep(0.5)
 			else:
+				carousel_index = 0
 				await asyncio.sleep(0.5)
 
 	async def sleep_interruptible(self, duration: int, interruptable: bool):
@@ -143,6 +156,9 @@ class ChannelManager:
 		if not interruptable:
 			await asyncio.sleep(duration)
 			return False
+		self.interrupt_event.clear()
+		if not self.urgent_queue.empty():
+			return True
 		try:
 			await asyncio.wait_for(self.interrupt_event.wait(), timeout=duration)
 			self.interrupt_event.clear()
@@ -159,24 +175,25 @@ class ChannelManager:
 		Returns:
 			None.
 		"""
+		await self.device.execute(request.app_id, request.functions, duration=request.duration)
 
-		for function in request.functions:
-			if function.name in self.commands:
-				print(f"[{request.app_id}] {function.name}(args={function.args}, kwargs={function.kwargs})")
-				try:
-					cmd = self.commands[function.name]
-					if function.name == "push" or function.name in self.admin_commands:
-						await asyncio.to_thread(cmd, *function.args, **function.kwargs)
-					else:
-						cmd(*function.args, **function.kwargs)
-				except Exception as e:
-					logger.error(f"[{request.app_id}] Error executing {function.name}: {e}")
-			else:
-				print(f"[{request.app_id}] Unknown function: {function.name}")
 
-		if self.simulated:
-			logger.info(f"[{request.app_id}] Rendered simulated frame (duration={request.duration}s, functions={len(request.functions)})")
-
+	async def execute_device_control(self, functions: list, app_id: str = "admin"):
+		"""Execute allowlisted device control commands immediately without touching the carousel."""
+		invalid = [f.name for f in functions if f.name not in self.admin_commands]
+		if invalid:
+			raise HTTPException(status_code=400, detail=f"Not device control commands: {', '.join(invalid)}")
+		if not self.device.connected:
+			raise HTTPException(status_code=503, detail="Pixoo device is not connected")
+		try:
+			await self.device.execute(app_id, functions, raise_on_error=True)
+		except Exception as e:
+			raise HTTPException(status_code=502, detail=f"Device command failed: {e}")
+		return {
+			"status": "executed",
+			"app_id": app_id,
+			"functions_len": len(functions),
+		}
 
 	async def enqueue_request(self, request: PixooRequest):
 		"""Add a PixooRequest to the appropriate app channel.
@@ -191,18 +208,30 @@ class ChannelManager:
 		if has_admin and not request.is_admin:
 			raise HTTPException(status_code=403, detail="Device control commands require API key")
 
+		if has_admin and all(f.name in self.admin_commands for f in request.functions):
+			return await self.execute_device_control(request.functions, app_id=request.app_id)
+
 		self.last_app_activity[request.app_id] = time.time()
 		try:
 			if request.app_id not in self.carousel_apps:
 				self.carousel_apps.append(request.app_id)
 				self.app_queues[request.app_id] = asyncio.Queue(maxsize=MAX_QUEUE_SIZE)
 
+			queue = self.app_queues[request.app_id]
+			if request.replace:
+				while not queue.empty():
+					try:
+						queue.get_nowait()
+						queue.task_done()
+					except (asyncio.QueueEmpty, ValueError):
+						break
+
 			try:
-				self.app_queues[request.app_id].put_nowait(request)
+				queue.put_nowait(request)
 			except asyncio.QueueFull:
-				self.app_queues[request.app_id].get_nowait()
-				self.app_queues[request.app_id].task_done()
-				self.app_queues[request.app_id].put_nowait(request)
+				queue.get_nowait()
+				queue.task_done()
+				queue.put_nowait(request)
 		except Exception as e:
 			return f"Error enqueuing request: {e}"
 		return {"status": "request added to queue", "app_id": request.app_id, "functions_len": len(request.functions)}
@@ -255,12 +284,7 @@ class ChannelManager:
 		# If clear_screen requested or all apps have disconnected
 		if clear_screen or not self.carousel_apps:
 			self.interrupt_event.set()
-			try:
-				cmd = self.commands.get("set_channel")
-				if cmd:
-					await asyncio.to_thread(cmd, 0)
-			except Exception as e:
-				logger.error(f"Error resetting display channel on disconnect: {e}")
+			await self.device.reset_channel()
 
 		logger.info(f"[{app_id}] Disconnected. Purged {purged_count} pending frames. Remaining apps: {self.carousel_apps}")
 		return {

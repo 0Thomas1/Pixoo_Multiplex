@@ -1,7 +1,8 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import Response
 
 from .dependencies import get_manager, verify_api_key, get_optional_api_key
-from .models import PixooRequest
+from .models import DeviceControlRequest, PixooRequest
 from .services.channel_manager import ChannelManager
 
 router = APIRouter()
@@ -20,6 +21,8 @@ async def get_status(manager: ChannelManager = Depends(get_manager)):
 	return {
 		"status": "running",
 		"simulated": manager.simulated,
+		"device_connected": manager.device.connected,
+		"device_ip": manager.device.ip,
 		"mode": manager.mode,
 		"manual_app": manager.manual_app,
 		"apps": list(manager.app_queues.keys()),
@@ -45,13 +48,24 @@ async def add_request(
 	Returns:
 		Dict with status message and metadata.
 	"""
-	if api_key:
-		request.is_admin = True
+	request.is_admin = bool(api_key)
+	if request.is_admin and all(f.name in manager.admin_commands for f in request.functions):
+		return await manager.execute_device_control(request.functions, app_id=request.app_id)
 	if request.urgent:
 		if not request.is_admin:
 			raise HTTPException(status_code=403, detail="Urgent requests require API key")
 		return await manager.enqueue_urgent_request(request)
 	return await manager.enqueue_request(request)
+
+
+@router.post("/device")
+async def device_control(
+	request: DeviceControlRequest,
+	manager: ChannelManager = Depends(get_manager),
+	_api_key: str = Depends(verify_api_key),
+):
+	"""Execute allowlisted device control commands immediately without registering in the carousel."""
+	return await manager.execute_device_control(request.functions, app_id=request.app_id)
 
 
 @router.post("/channel/switch")
@@ -121,3 +135,17 @@ async def disconnect_channel(
 		Dict with disconnect confirmation and status.
 	"""
 	return await manager.disconnect_app(app_id, clear_screen=clear_screen)
+
+
+@router.get("/frame.png")
+async def get_frame_png(
+	scale: int = Query(default=8, ge=1, le=16),
+	manager: ChannelManager = Depends(get_manager),
+):
+	"""Return the latest rendered 64x64 RGB framebuffer as a nearest-neighbor scaled PNG."""
+	png_bytes = manager.device.render_png(scale=scale)
+	return Response(
+		content=png_bytes,
+		media_type="image/png",
+		headers={"Cache-Control": "no-store"},
+	)

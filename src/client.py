@@ -32,12 +32,13 @@ class PixooClient:
 		api_key: Optional API key sent as X-API-Key header on every request.
 	"""
 
-	def __init__(self, appid: str, host: str, port: int, api_key: str | None = None):
+	def __init__(self, appid: str, host: str, port: int, api_key: str | None = None, timeout: float = 5.0):
 		self.appid = appid
 		self.host = host
 		self.port = port
 		self.base_url = f"http://{host}:{port}"
 		self.api_key = api_key
+		self.timeout = timeout
 		self._buffer: list[Function] = []
 
 	def _request(self, method: str, path: str, json: dict | None = None, params: dict | None = None) -> ClientResult:
@@ -55,7 +56,14 @@ class PixooClient:
 		headers = {}
 		if self.api_key:
 			headers["X-API-Key"] = self.api_key
-		response = requests.request(method, f"{self.base_url}{path}", json=json, params=params, headers=headers)
+		response = requests.request(
+			method,
+			f"{self.base_url}{path}",
+			json=json,
+			params=params,
+			headers=headers,
+			timeout=self.timeout,
+		)
 		try:
 			data = response.json()
 		except Exception:
@@ -142,7 +150,6 @@ class PixooClient:
 		Returns:
 			ClientResult with the server response.
 		"""
-		from .models import Function
 		request = PixooRequest(
 			app_id=self.appid,
 			functions=[Function(name=name, args=list(args), kwargs=kwargs)],
@@ -294,12 +301,13 @@ class PixooClient:
 		"""
 		return self._buffer_command("draw_image_at_location", image_data, x, y)
 
-	def push(self, duration: int = 5, urgent: bool = False) -> ClientResult:
+	def push(self, duration: int = 5, urgent: bool = False, replace: bool = False) -> ClientResult:
 		"""Push all buffered drawing commands as a single atomic frame to the display.
 
 		Args:
 			duration: Seconds to display this frame (default 5).
 			urgent: Whether this frame should preempt active carousel frames (default False).
+			replace: If True, discard any older pending frames for this app before enqueueing (default False).
 
 		Returns:
 			ClientResult with the server response.
@@ -308,7 +316,13 @@ class PixooClient:
 			self._buffer.append(Function(name="push", args=[], kwargs={}))
 		functions = list(self._buffer)
 		self._buffer.clear()
-		request = PixooRequest(app_id=self.appid, functions=functions, duration=duration, urgent=urgent)
+		request = PixooRequest(
+			app_id=self.appid,
+			functions=functions,
+			duration=duration,
+			urgent=urgent,
+			replace=replace,
+		)
 		return self.send(request)
 
 	# --- Device Control Commands (Execute Immediately) ---
