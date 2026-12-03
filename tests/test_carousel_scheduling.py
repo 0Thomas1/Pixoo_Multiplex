@@ -76,3 +76,111 @@ async def test_manual_mode_timeout_disabled():
 	# Mode should still be manual because timeout is 0
 	assert manager.mode == "manual"
 	assert manager.manual_app == "app_manual"
+
+
+@pytest.mark.anyio
+async def test_carousel_survives_shrink_past_index():
+	manager = ChannelManager("127.0.0.1", simulated=True)
+	await manager.enqueue_request(PixooRequest(app_id="a", functions=[Function(name="clear")], duration=1))
+	await manager.enqueue_request(PixooRequest(app_id="b", functions=[Function(name="clear")], duration=1))
+
+	task = asyncio.create_task(manager.worker_loop())
+	await asyncio.sleep(0.1)
+	await manager.disconnect_app("b", clear_screen=False)
+	await manager.enqueue_request(PixooRequest(app_id="a", functions=[Function(name="clear")], duration=0))
+	await asyncio.sleep(1.2)
+
+	assert not task.done(), f"worker_loop crashed: {task.exception()}"
+	task.cancel()
+	try:
+		await task
+	except asyncio.CancelledError:
+		pass
+
+
+@pytest.mark.anyio
+async def test_urgent_drain_clears_stale_interrupt_event():
+	manager = ChannelManager("127.0.0.1", simulated=True)
+	await manager.enqueue_urgent_request(
+		PixooRequest(app_id="alert", functions=[Function(name="clear")], duration=0, urgent=True, is_admin=True)
+	)
+	assert manager.interrupt_event.is_set()
+
+	task = asyncio.create_task(manager.worker_loop())
+	await asyncio.sleep(0.15)
+	assert not manager.interrupt_event.is_set()
+
+	task.cancel()
+	try:
+		await task
+	except asyncio.CancelledError:
+		pass
+
+
+@pytest.mark.anyio
+async def test_disconnect_during_urgent_does_not_truncate_next_carousel_frame():
+	manager = ChannelManager("127.0.0.1", simulated=True)
+	timings = []
+	orig_sleep = manager.sleep_interruptible
+
+	async def tracked_sleep(duration, interruptable):
+		t0 = time.monotonic()
+		interrupted = await orig_sleep(duration, interruptable)
+		timings.append((duration, interruptable, interrupted, round(time.monotonic() - t0, 3)))
+		return interrupted
+
+	manager.sleep_interruptible = tracked_sleep
+
+	await manager.enqueue_request(PixooRequest(app_id="a", functions=[Function(name="clear")], duration=3))
+	await manager.enqueue_request(PixooRequest(app_id="b", functions=[Function(name="clear")], duration=1))
+	task = asyncio.create_task(manager.worker_loop())
+	await asyncio.sleep(0.1)
+
+	await manager.enqueue_urgent_request(
+		PixooRequest(app_id="alert", functions=[Function(name="clear")], duration=1, urgent=True, is_admin=True)
+	)
+	await asyncio.sleep(0.1)
+
+	await manager.disconnect_app("a", clear_screen=True)
+	await asyncio.sleep(2.2)
+
+	task.cancel()
+	try:
+		await task
+	except asyncio.CancelledError:
+		pass
+
+	b_entry = timings[-1]
+	assert b_entry[0] == 1 and b_entry[2] is False and b_entry[3] >= 0.9, f"Unexpected timing: {timings}"
+
+
+@pytest.mark.anyio
+async def test_replace_mode_keeps_only_latest_frame():
+	manager = ChannelManager("127.0.0.1", simulated=True)
+	for i in range(5):
+		req = PixooRequest(
+			app_id="ticker",
+			functions=[Function(name="draw_text_at_location_rgb", args=[f"v{i}", 0, 0, 255, 255, 255])],
+			duration=1,
+			replace=True,
+		)
+		await manager.enqueue_request(req)
+
+	queue = manager.app_queues["ticker"]
+	assert queue.qsize() == 1
+	latest = queue.get_nowait()
+	assert latest.functions[0].args[0] == "v4"
+
+
+@pytest.mark.anyio
+async def test_default_fifo_keeps_all_frames_when_replace_false():
+	manager = ChannelManager("127.0.0.1", simulated=True)
+	for i in range(3):
+		req = PixooRequest(
+			app_id="fifo_app",
+			functions=[Function(name="draw_text_at_location_rgb", args=[f"v{i}", 0, 0, 255, 255, 255])],
+			duration=1,
+		)
+		await manager.enqueue_request(req)
+
+	assert manager.app_queues["fifo_app"].qsize() == 3

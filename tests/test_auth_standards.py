@@ -33,6 +33,8 @@ def test_auth_missing_or_invalid_key_returns_401():
 		assert resp.status_code == 401
 		resp = client.post("/api/v1/channel/switch", params={"app_id": "test"}, headers={"X-API-Key": "wrong"})
 		assert resp.status_code == 401
+		resp = client.post("/api/v1/channel/switch", params={"app_id": "test"}, headers=[(b"x-api-key", b"caf\xe9")])
+		assert resp.status_code == 401
 
 
 def test_admin_command_unauthorized_returns_403():
@@ -47,3 +49,35 @@ def test_admin_command_unauthorized_returns_403():
 		}
 		resp = client.post("/api/v1/request", json=payload)
 		assert resp.status_code == 403
+
+
+def test_spoofed_is_admin_body_cannot_bypass_auth():
+	settings.api_key = "secret123"
+	settings.pixoo_simulated = True
+	app = create_app()
+	with TestClient(app) as client:
+		urgent_payload = {
+			"app_id": "spoof_app",
+			"is_admin": True,
+			"urgent": True,
+			"functions": [{"name": "clear", "args": []}],
+			"duration": 1,
+		}
+		assert client.post("/api/v1/request", json=urgent_payload).status_code == 403
+
+		control_payload = {
+			"app_id": "spoof_app",
+			"is_admin": True,
+			"functions": [{"name": "set_brightness", "args": [50]}],
+			"duration": 1,
+		}
+		assert client.post("/api/v1/request", json=control_payload).status_code == 403
+
+
+def test_negative_or_excessive_duration_rejected_with_422():
+	settings.pixoo_simulated = True
+	app = create_app()
+	with TestClient(app) as client:
+		base = {"app_id": "dur_app", "functions": [{"name": "clear", "args": []}]}
+		assert client.post("/api/v1/request", json={**base, "duration": -1}).status_code == 422
+		assert client.post("/api/v1/request", json={**base, "duration": 3601}).status_code == 422

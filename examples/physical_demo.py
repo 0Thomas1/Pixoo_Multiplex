@@ -1,6 +1,9 @@
 import sys, os, time, threading, requests
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+from dotenv import load_dotenv
+load_dotenv()
+
 from src.client import PixooClient
 
 API_KEY = os.environ.get("API_KEY", "test_key")
@@ -103,7 +106,7 @@ class PhysicalDemoRunner:
 			.draw_line(4, 26, 60, 26, *GREY)
 			.draw_text("CAD / USD", 6, 12, *GOLD)
 			.draw_text(f"${rate_str}", 8, 38, *CYAN)
-			.push(duration=4)
+			.push(duration=4, replace=True)
 		)
 
 	def send_temperature_frame(self):
@@ -118,7 +121,7 @@ class PhysicalDemoRunner:
 			.draw_line(4, 26, 60, 26, *ORANGE)
 			.draw_text("TEMP", 20, 12, *ORANGE)
 			.draw_text(temp_str, 12, 38, *WHITE)
-			.push(duration=4)
+			.push(duration=4, replace=True)
 		)
 
 	def background_feed_loop(self):
